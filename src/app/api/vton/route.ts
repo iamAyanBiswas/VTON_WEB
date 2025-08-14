@@ -1,48 +1,90 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { uploadToCloudinary } from '@/lib/cloudinary';
+import { v4 as uuid } from 'uuid'
+import { CloudinaryUploadResult, uploadToCloudinary } from '@/lib/cloudinary';
+import RedisQueue from '@/lib/redis';
+import parseImageInput from '@/helpers/parseImageInput';
 
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
 
-    const personImage = formData.get('personImage') as File;
-    const clothImage = formData.get('clothImage') as File;
+    const personImageType = formData.get('personImageType')
+    const garmentImageType = formData.get('garmentImageType')
+    const garmentType = formData.get('garmentType')
 
-    // Validate that both images are provided
-    if (!personImage || !clothImage) {
-      return NextResponse.json({ message: 'Both person image and cloth image are required', }, { status: 400 });
+    if (!personImageType || !garmentImageType) {
+      return NextResponse.json({ message: 'personImageType and garmentImageType both are required', }, { status: 400 });
+    }
+    if (!garmentType) {
+      return NextResponse.json({ message: 'garmentType is required', }, { status: 400 });
+    }
+    if (!['upper', 'lower', 'overall'].includes(String(garmentType))) {
+      return NextResponse.json({ message: 'garmentType is required', }, { status: 400 });
     }
 
-    // Validate file types
-    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(personImage.type) || !allowedTypes.includes(clothImage.type)) {
-      return NextResponse.json({ message: 'Invalid file type. Only JPEG, PNG, and WebP images are allowed', }, { status: 400 });
-
+    let parsePersonImage: ParseImageType, parseGarmentImage: ParseImageType
+    try {
+      [parsePersonImage, parseGarmentImage] = await Promise.all([
+        parseImageInput(formData, 'personImage'),
+        parseImageInput(formData, 'garmentImage')
+      ]);
+    } catch (error) {
+      return NextResponse.json({ message: String(error) || 'Unknown error occurred during image processing', }, { status: 400 });
     }
 
-    // Validate file sizes (max 10MB per image)
-    const maxSize = 10 * 1024 * 1024; // 10MB
-    if (personImage.size > maxSize || clothImage.size > maxSize) {
-      return NextResponse.json({ message: 'File size too large. Maximum size is 10MB per image', }, { status: 400 });
+    let personImageReadyToUpload: string | undefined, garmentImageReadyToUpload: string | undefined
+
+    if (parsePersonImage && parseGarmentImage) {
+      if (parsePersonImage.source == 'file') {
+        const buffer = Buffer.from(await (parsePersonImage.file).arrayBuffer())
+        personImageReadyToUpload = `data:image/jpeg;base64,${buffer.toString('base64')}`
+      }
+      else {
+        personImageReadyToUpload = parsePersonImage.url
+      }
+      if (parseGarmentImage.source == 'file') {
+        const buffer = Buffer.from(await (parseGarmentImage.file).arrayBuffer())
+        garmentImageReadyToUpload = `data:image/jpeg;base64,${buffer.toString('base64')}`
+      }
+      else {
+        garmentImageReadyToUpload = parseGarmentImage.url
+      }
+    }
+    else {
+      return NextResponse.json({ message: 'Unknown error occurred during uploading images to cloud', }, { status: 400 });
     }
 
-
-    // Convert images to buffers for Cloudinary upload
-    const personImageBuffer = Buffer.from(await personImage.arrayBuffer());
-    const clothImageBuffer = Buffer.from(await clothImage.arrayBuffer());
-
-    // Upload both images to Cloudinary in parallel
-    const [uploadedPersonImage, uploadedClothImage] = await Promise.all([
-      uploadToCloudinary(personImageBuffer),
-      uploadToCloudinary(clothImageBuffer)
-    ]);
-
-
+    let uploadedPersonImage: CloudinaryUploadResult | undefined, uploadedGarmentImage: CloudinaryUploadResult | undefined
+    try {
+      [uploadedPersonImage, uploadedGarmentImage] = await Promise.all([
+        uploadToCloudinary(personImageReadyToUpload),
+        uploadToCloudinary(garmentImageReadyToUpload)
+      ]);
+    } catch (error) {
+      return NextResponse.json({ message: 'Faild upload images to cloud', }, { status: 400 });
+    }
+    const body = {
+      id: uuid(),
+      person_image_url: uploadedPersonImage.secure_url,
+      cloth_image_url: uploadedGarmentImage.secure_url,
+      cloth_type: String(garmentType),
+      num_inference_steps: 50,
+      guidance_scale: 5,
+      seed: 42,
+      show_type: "result only"
+    }
+    try {
+      const redisQueue = new RedisQueue()
+      await redisQueue.addJob(body)
+    } catch (error) {
+      console.log(error)
+      return NextResponse.json({ message: 'Unable to upload job to queue', }, { status: 400 });
+    }
     return NextResponse.json({
       data: {
-        resultImageUrl: uploadedPersonImage.secure_url,
-        personImageUrl:uploadedPersonImage.secure_url,
-        clothImageUrl:uploadedClothImage.secure_url
+        id: body.id,
+        personImageUrl: uploadedPersonImage.secure_url,
+        garmentImageUrl: uploadedGarmentImage.secure_url
       }
     }, { status: 200 })
 
@@ -51,7 +93,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(
       {
-        error: 'Internal server error during VTON processing',
+        error: 'Internal server',
         message: error instanceof Error ? error.message : 'Unknown error occurred',
         timestamp: new Date().toISOString()
       },
@@ -60,14 +102,3 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// Handle OPTIONS request for CORS
-export async function OPTIONS(request: NextRequest) {
-  return new NextResponse(null, {
-    status: 200,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-    },
-  });
-}

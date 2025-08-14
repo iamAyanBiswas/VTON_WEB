@@ -11,14 +11,17 @@ interface OutputDisplayProps {
 }
 
 export function OutputDisplay({ imageUrl, isLoading, className }: OutputDisplayProps) {
-  const handleDownload = () => {
-    if (imageUrl) {
-      const link = document.createElement('a');
-      link.href = imageUrl;
-      link.download = `vton-result-${Date.now()}.jpg`;
-      link.click();
-    }
-  };
+const handleDownload = () => {
+  if (imageUrl) {
+    const link = document.createElement('a');
+    link.href = imageUrl;
+    link.download = `vton-result-${Date.now()}.jpg`;
+    document.body.appendChild(link); // required for Firefox
+    link.click();
+    document.body.removeChild(link);
+  }
+};
+
 
   const handleShare = async () => {
     if (imageUrl && navigator.share) {

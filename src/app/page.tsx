@@ -1,20 +1,29 @@
 "use client";
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
 
-import { ImageUpload } from '@/components/vton-ui/ImageUpload';
-import { OutputDisplay } from '@/components/vton-ui/OutputDisplay';
-import { HistoryGallery } from '@/components/vton-ui/xHistoryGallery';
-import ClothTypeDropdown from '@/components/vton-ui/clothTypeDropdown'
+import { ImageUpload } from '@/components/vton-ui/imageUpload';
+import { OutputDisplay } from '@/components/vton-ui/outputDisplay';
+import { HistoryGallery } from '@/components/vton-ui/historyGallery';
+import GarmentTypeDropdown from '@/components/vton-ui/garmentTypeDropdown'
 import { ModeToggle } from '@/components/theme-toggle';
-import { VTONState, GeneratedImage } from '@/types/vton';
+
+import { trackVTONJob } from '@/lib/vton-tracker';
+
 import { Loader2, Wand2 } from 'lucide-react';
 
 export default function Home() {
 
-  const [clothType, setClothType] = useState('');
+  const searchParams = useSearchParams();
+  const router = useRouter()
+
+
+  const [garmentType, setGarmentType] = useState<string>('');
+  const [job, setJob] = useState()
+  const [jobId, setJobId] = useState('')
   const [state, setState] = useState<VTONState>({
     personImage: {
       isPublicURLAvailable: false,
@@ -22,7 +31,7 @@ export default function Home() {
       preview: undefined,
       publicURL: undefined
     },
-    clothImage: {
+    garmentImage: {
       isPublicURLAvailable: false,
       file: undefined,
       preview: undefined,
@@ -32,27 +41,122 @@ export default function Home() {
   });
 
 
+  useEffect(() => {
+    const garmentImage = searchParams.get('garmentImage');
+    const garmentType = searchParams.get('garmentType') || ''
+
+    if (garmentImage) {
+      setState(prevState => ({
+        ...prevState,
+        garmentImage: {
+          ...prevState.garmentImage,
+          isPublicURLAvailable: true,
+          preview: garmentImage,
+          publicURL: garmentImage
+        }
+      }));
+
+      if (!['upper', 'lower', 'overall'].includes(garmentType)) {
+        router.replace('/404?message=garmentType is not valid');
+      }
+
+      setGarmentType(garmentType)
+    }
+  }, [searchParams, router])
+
   const handlePersonImageChange = useCallback((image: any) => {
     setState(prev => ({ ...prev, personImage: image }));
   }, []);
 
-  const handleClothImageChange = useCallback((image: any) => {
-    setState(prev => ({ ...prev, clothImage: image }));
+  const handleGarmentImageChange = useCallback((image: any) => {
+    setState(prev => ({ ...prev, garmentImage: image }));
   }, []);
 
 
+  // ✅ useEffect handles job tracking with async/await function
+  useEffect(() => {
+    if (!jobId) return
+
+    console.log('Starting job tracking for:', jobId)
+
+    const cleanup = trackVTONJob(jobId, (updatedJob) => {
+      console.log('Job update received:', updatedJob.status)
+
+      switch (updatedJob.status) {
+        case 'pending':
+          setState(prev => ({ ...prev, isGenerating: true }))
+          break
+
+        case 'processing':
+          setState(prev => ({ ...prev, isGenerating: true }))
+          break
+
+        case 'completed':
+          if (updatedJob.vton_image_url) {
+            // // Create new result entry
+            const newResult = {
+              id: updatedJob.id,
+              url: updatedJob.vton_image_url,
+              timestamp: new Date(),
+            };
+            setState(prev => ({
+              ...prev,
+              isGenerating: false,
+              outputImage: updatedJob.vton_image_url
+            }))
+
+            let getHistory = localStorage.getItem('history')
+            let historyArray = getHistory ? JSON.parse(getHistory) : []
+            historyArray.push(newResult)
+            localStorage.setItem('history', JSON.stringify(historyArray))
+          }
+          else {
+            setState(prev => ({ ...prev, isGenerating: false }))
+            alert(`Job failed due to: Unknown error`)
+          }
+
+          break
+
+        case 'failed':
+          setState(prev => ({ ...prev, isGenerating: false }))
+          alert(`Job failed due to: Unknown error`)
+          break
+      }
+    })
+    return cleanup
+  }, [jobId])
+
+
   const handleGenerate = useCallback(async () => {
-    console.log(state.personImage.file)
 
-
-    if (!state.personImage.file) {
-      alert('Please upload a person image');
-      return;
+    if (state.personImage.isPublicURLAvailable === true) {
+      if (!state.personImage.publicURL) {
+        alert('Please give person image publicURL');
+        return;
+      }
+    }
+    else if (state.personImage.isPublicURLAvailable === false) {
+      if (!state.personImage.file) {
+        alert('Please upload a person image');
+        return;
+      }
     }
 
-    if (!state.clothImage.file) {
-      alert('Please upload a garment image');
-      return;
+    if (state.garmentImage.isPublicURLAvailable === true) {
+      if (!state.garmentImage.publicURL) {
+        alert('Please give garment image publicURL');
+        return;
+      }
+    }
+    else if (state.garmentImage.isPublicURLAvailable === false) {
+      if (!state.garmentImage.file) {
+        alert('Please upload a garment image');
+        return;
+      }
+    }
+    if (!['upper', 'lower', 'overall'].includes(garmentType)) {
+      alert('garmentType is not valid')
+      return
     }
 
     setState(prev => ({ ...prev, isGenerating: true }));
@@ -60,9 +164,28 @@ export default function Home() {
     try {
       const formData = new FormData();
 
+      const personImageType: ImageType = state.personImage.isPublicURLAvailable ? 'url' : 'file'
+      const garmentImageType: ImageType = state.garmentImage.isPublicURLAvailable ? 'url' : 'file'
 
-      formData.append('personImage', state.personImage.file);
-      formData.append('clothImage', state.clothImage.file);
+
+      formData.append('personImageType', personImageType)
+      formData.append('garmentImageType', garmentImageType)
+      formData.append('garmentType', garmentType)
+
+      if (personImageType == 'url') {
+        formData.append('personImageURL', state.personImage.publicURL || '')
+      }
+      else {
+        formData.append('personImageFile', state.personImage.file || '')
+      }
+
+      if (garmentImageType == 'url') {
+        formData.append('garmentImageURL', state.garmentImage.publicURL || '')
+      }
+      else {
+        formData.append('garmentImageFile', state.garmentImage.file || '')
+      }
+
 
       // Call the VTON API
       const response = await fetch('/api/vton', {
@@ -76,32 +199,16 @@ export default function Home() {
         throw new Error(result.message || 'Failed to generate VTON result');
       }
 
-      // Create new result entry
-      const newResult: GeneratedImage = {
-        id: Date.now().toString(),
-        url: result.data.resultImageUrl,
-        personImageUrl: result.data.personImageUrl,
-        clothImageUrl: result.data.clothImageUrl,
-        timestamp: new Date(),
-      };
+      const newJobId = result.data.id
+      setJobId(newJobId)
 
-      setState(prev => ({
-        ...prev,
-        isGenerating: false,
-        outputImage: result.data.resultImageUrl,
-      }));
-
-      let getHistory = localStorage.getItem('history')
-      let historyArray = getHistory ? JSON.parse(getHistory) : []
-      historyArray.push(newResult)
-      localStorage.setItem('history', JSON.stringify(historyArray))
 
     } catch (error) {
       console.error('VTON Generation Error:', error);
       alert(`Error generating VTON result: ${error instanceof Error ? error.message : 'Unknown error'}`);
       setState(prev => ({ ...prev, isGenerating: false }));
     }
-  }, [state.personImage, state.clothImage]);
+  }, [state.personImage, state.garmentImage, garmentType]);
 
 
   return (
@@ -141,14 +248,14 @@ export default function Home() {
                 <ImageUpload
                   label="Garment Image"
                   placeholder="Upload garment image"
-                  value={state.clothImage}
-                  onChange={handleClothImageChange}
+                  value={state.garmentImage}
+                  onChange={handleGarmentImageChange}
                 />
               </div>
 
               {/* Generate Button */}
               <div className="mt-8 flex justify-between">
-                <ClothTypeDropdown value={clothType} onChange={setClothType} />
+                <GarmentTypeDropdown value={garmentType} onChange={setGarmentType} />
                 <Button
                   onClick={handleGenerate}
                   disabled={state.isGenerating}

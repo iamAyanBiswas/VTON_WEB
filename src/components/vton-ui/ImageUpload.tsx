@@ -1,15 +1,19 @@
 "use client";
 
 import React, { useCallback, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Upload, Image as ImageIcon, X, Link } from 'lucide-react';
-import { ImageInput } from '@/types/vton';
 import { cn } from '@/lib/utils';
+
+const CONFIG={
+  redirect:'/404'
+}
 
 interface ImageUploadProps {
   label: string;
   placeholder: string;
-  value?: { file?: File; url?: string; preview?: string };
-  onChange: (value: { file?: File; url?: string; preview?: string }) => void;
+  value?: ImageInput;
+  onChange: (value: ImageInput) => void;
   className?: string;
 }
 
@@ -20,6 +24,9 @@ export function ImageUpload({
   onChange,
   className
 }: ImageUploadProps) {
+
+  const router=useRouter()
+
   const [isDragActive, setIsDragActive] = useState(false);
 
 
@@ -34,6 +41,7 @@ export function ImageUpload({
       const reader = new FileReader();
       reader.onload = () => {
         onChange({
+          isPublicURLAvailable:false,
           file: imageFile,
           preview: reader.result as string
         });
@@ -48,6 +56,7 @@ export function ImageUpload({
       const reader = new FileReader();
       reader.onload = () => {
         onChange({
+          isPublicURLAvailable:false,
           file,
           preview: reader.result as string
         });
@@ -59,7 +68,7 @@ export function ImageUpload({
 
 
   const clearImage = useCallback(() => {
-    onChange({});
+    onChange({isPublicURLAvailable:false});
   }, [onChange]);
 
   return (
@@ -90,6 +99,9 @@ export function ImageUpload({
               src={value.preview}
               alt="Preview"
               className="w-full h-48 object-cover rounded-md"
+              onError={()=>{
+                value?.isPublicURLAvailable==true?router.replace(`${CONFIG.redirect}/?message=Unexpected Error during process the ${label}`):''
+              }}
             />
             <button
               onClick={clearImage}
